@@ -106,7 +106,7 @@ void setup() {
   Serial.begin(115200);
   delay(3000);
   Serial.println("Starting...");
-   lcd.begin(DISPLAY_ELECROW_S3_800x480); //DISPLAY_LILYGO_T_DECK_PLUS);
+   lcd.begin(DISPLAY_S31_VIEWE_800x480); //DISPLAY_ELECROW_S3_800x480); //DISPLAY_LILYGO_T_DECK_PLUS);
 //   lcd.begin(DISPLAY_WS_AMOLED_18); // ESP32-S3 w/368x448 QSPI AMOLED
    lcd.fillScreen(TFT_BLACK);
    gif.begin(BIG_ENDIAN_PIXELS);

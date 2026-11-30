@@ -24,11 +24,13 @@
 #ifndef __ONEBITDISPLAY__
 #include <bb_spi_lcd.h>
 #endif
+#ifndef __MEM_ONLY__
 #include <SD.h>
 #ifdef ARDUINO_ARCH_ESP32
 #include "FS.h"
 #include <LittleFS.h>
 #endif // ESP32
+#endif // __MEM_ONLY__
 
 // To ask the player to center the frame
 #define GIF_CENTER -2
@@ -57,40 +59,48 @@ class GIFPlayer
 #endif
     int getInfo(int *width, int *height);
     int play(int x, int y, bool bDelay);
-    int close();
+    void close();
 protected:
     uint8_t *_pTurboBuffer;
     AnimatedGIF _gif;
 };
 
 static void * gifOpenSD(const char *filename, int32_t *size) {
+#ifndef __MEM_ONLY__
   static File myfile;
   myfile = SD.open(filename);
   if (myfile) {
       *size = myfile.size();
       return &myfile;
   }
+#endif
   return NULL;
 }
 #ifdef ARDUINO_ARCH_ESP32
 static void * gifOpenLFS(const char *filename, int32_t *size) {
+#ifndef __MEM_ONLY__
   static File myfile;
   myfile = LittleFS.open(filename, FILE_READ);
   if (myfile) {
       *size = myfile.size();
       return &myfile;
   }
+#endif
   return NULL;
 }
 #endif // ESP32
 
 static void gifClose(void *handle) {
+#ifndef __MEM_ONLY__
   File *pFile = (File *)handle;
   if (pFile) pFile->close();
+#endif
 }
 static int32_t gifRead(GIFFILE *handle, uint8_t *buffer, int32_t length) {
-    int32_t iBytesRead;
-    iBytesRead = length;
+#ifdef __MEM_ONLY__
+    int32_t iBytesRead = 0;
+#else
+    int32_t iBytesRead = length;
     File *f = static_cast<File *>(handle->fHandle);
     // Note: If you read a file all the way to the last byte, seek() stops working
     if ((handle->iSize - handle->iPos) < length)
@@ -99,13 +109,18 @@ static int32_t gifRead(GIFFILE *handle, uint8_t *buffer, int32_t length) {
        return 0;
     iBytesRead = (int32_t)f->read(buffer, iBytesRead);
     handle->iPos = f->position();
+#endif
     return iBytesRead;
 }
 static int32_t gifSeek(GIFFILE *handle, int32_t iPosition) {
+#ifdef __MEM_ONLY__
+  return 0;
+#else
   File *f = static_cast<File *>(handle->fHandle);
   f->seek(iPosition);
   handle->iPos = (int32_t)f->position();
   return handle->iPos;
+#endif
 }
 
 // Class implementation
@@ -186,7 +201,7 @@ int GIFPlayer::openData(BB_SPI_LCD *pLCD, const void *pData, int iDataSize)
         if (psramFound()) {
             _pTurboBuffer = (uint8_t *)heap_caps_aligned_alloc(16, TURBO_BUFFER_SIZE + (_gif.getCanvasWidth() * _gif.getCanvasHeight()), /*MALLOC_CAP_8BIT*/ MALLOC_CAP_SPIRAM);
             _gif.setTurboBuf(_pTurboBuffer);
-            pBuf = heap_caps_aligned_alloc(16, _gif.getCanvasWidth() * _gif.getCanvasHeight() * 2, /*MALLOC_CAP_8BIT*/ MALLOC_CAP_SPIRAM);
+            pBuf = heap_caps_aligned_alloc(16, _gif.getCanvasWidth() * _gif.getCanvasHeight() * 3, /*MALLOC_CAP_8BIT*/ MALLOC_CAP_SPIRAM);
             _gif.setFrameBuf(pBuf);
         } else { // just allocate a normal framebuffer
             _pTurboBuffer = nullptr;
@@ -308,7 +323,7 @@ int GIFPlayer::play(int x, int y, bool bDelay)
     return rc;
 } /* play() */
 
-int GIFPlayer::close()
+void GIFPlayer::close()
 {
     free(_gif.getFrameBuf());
     if (_pTurboBuffer) {
