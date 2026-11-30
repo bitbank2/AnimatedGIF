@@ -24,20 +24,19 @@
 #define memcpy_P memcpy
 #pragma GCC optimize("O2")
 #endif
-#if (__ARM_ARCH >= 7) || defined(__arm64__) || defined(__aarch64__)
+#if defined(__ARM_NEON) || defined(__arm64__) || defined(__aarch64__)
 #include <arm_neon.h>
 #define HAS_NEON
 #endif 
 
-static const unsigned char cGIFBits[9] = {1,4,4,4,8,8,8,8,8}; // convert odd bpp values to ones we can handle
+static const uint8_t cGIFBits[9] = {1,4,4,4,8,8,8,8,8}; // convert odd bpp values to ones we can handle
 typedef void (GIF_MAKE_PELS)(GIFIMAGE *pFile, unsigned int code);
 // forward references
 static int GIFInit(GIFIMAGE *pGIF);
 static int GIFParseInfo(GIFIMAGE *pPage, int bInfoOnly);
 static int GIFGetMoreData(GIFIMAGE *pPage);
-static void GIFMakePels(GIFIMAGE *pPage, unsigned int code);
+static int GIFMakePels(GIFIMAGE *pPage, uint16_t *giftabs, uint8_t *gifpels, unsigned int code);
 
-static void GIFMakeRGB565Pels(GIFIMAGE *pPage, unsigned int code);
 static int DecodeLZW(GIFIMAGE *pImage, int iOptions);
 static int DecodeLZWTurbo(GIFIMAGE *pImage, int iOptions);
 static int32_t readMem(GIFFILE *pFile, uint8_t *pBuf, int32_t iLen);
@@ -88,7 +87,7 @@ void GIF_close(GIFIMAGE *pGIF)
         (*pGIF->pfnClose)(pGIF->GIFFile.fHandle);
 } /* GIF_close() */
 
-void GIF_begin(GIFIMAGE *pGIF, unsigned char ucPaletteType)
+void GIF_begin(GIFIMAGE *pGIF, uint8_t ucPaletteType)
 {
     memset(pGIF, 0, sizeof(GIFIMAGE));
     pGIF->ucPaletteType = ucPaletteType;
@@ -274,7 +273,7 @@ static int GIFParseInfo(GIFIMAGE *pPage, int bInfoOnly)
 {
     int i, j, iColorTableBits;
     int iBytesRead;
-    unsigned char c, *p;
+    uint8_t c, *p;
     int32_t iOffset = 0;
     int32_t iStartPos = pPage->GIFFile.iPos; // starting file position
     int iReadSize;
@@ -759,7 +758,7 @@ static int GIFGetMoreData(GIFIMAGE *pPage)
 {
     int iDelta = (pPage->iLZWSize - pPage->iLZWOff);
     int iLZWBufSize;
-    unsigned char c = 1;
+    uint8_t c = 1;
     
     // Turbo mode uses combined buffers to read more compressed data
     iLZWBufSize = (pPage->pTurboBuffer) ? LZW_BUF_SIZE_TURBO : LZW_BUF_SIZE;
@@ -948,6 +947,64 @@ static void DrawCooked(GIFIMAGE *pPage, GIFDRAW *pDraw, void *pDest)
                     }
                 }
             } else { // no disposal, just write non-transparent pixels
+#ifdef ALLOWS_UNALIGNED
+                // This compare and branch takes 50% of the time on a fast PC. We can speed it up by testing
+                // groups of bytes to see if they're transparent AND speeding up the source reads by not doing them
+                // a byte at a time
+#if REGISTER_WIDTH == 64
+                const BIGUINT uBigMask4 = 0x0f0f0f0f0f0f0f0f;
+                const BIGUINT uBigMask2 = 0x0303030303030303;
+                const BIGUINT uBigMask1 = 0x0101010101010101;
+#else // 32-bit versions
+                const BIGUINT uBigMask4 = 0x0f0f0f0f;
+                const BIGUINT uBigMask2 = 0x03030303;
+                const BIGUINT uBigMask1 = 0x01010101;
+#endif
+                BIGUINT uBigPixels, uBigTrans = ucTransparent;
+                BIGUINT *pBigS, *pBigEnd;
+                pBigEnd = (BIGUINT *)pEnd;
+                pBigS = (BIGUINT *)s;
+                if ((intptr_t)pBigEnd & (sizeof(BIGUINT)-1)) { // not an even number of BIGUINTs
+                    pBigEnd--;
+                }
+                uBigTrans |= (uBigTrans << 8);
+                uBigTrans |= (uBigTrans << 16);
+#if REGISTER_WIDTH == 64
+                uBigTrans |= (uBigTrans << 32); // in case we are a 64-bit machine
+#endif
+                while (pBigS < pBigEnd) {
+                    uBigPixels = *pBigS++; // grab 4 or 8 pixels at a time
+                    if (uBigPixels == uBigTrans) { // all transparent?
+                        d += sizeof(BIGUINT); // skip cooked output
+                        d8 += sizeof(BIGUINT); // skip 8-bit pixels
+                    } else { // see if they're all opaque
+                        BIGUINT uBigTest = ~(uBigPixels ^ uBigTrans); // see if there are any transparent pixels in the group
+                        uBigTest = uBigTest & ((uBigTest >> 4) & uBigMask4);
+                        uBigTest = uBigTest & ((uBigTest >> 2) & uBigMask2);
+                        uBigTest = uBigTest & ((uBigTest >> 1) & uBigMask1);
+                        if (uBigTest != 0) { // at least one transparent pixel
+                            for (int i=0; i<sizeof(BIGUINT); i++) {
+                                c = (uint8_t)uBigPixels;
+                                uBigPixels >>= 8;
+                                if (c != ucTransparent) {
+                                    *d = pPal[c];
+                                    *d8 = c;
+                                }
+                                d++;
+                                d8++;
+                            }
+                        } else { // all opaque pixels
+                            for (int i=0; i<sizeof(BIGUINT); i++) {
+                                c = (uint8_t)uBigPixels;
+                                uBigPixels >>= 8;
+                                *d++ = pPal[c];
+                                *d8++ = c;
+                            }
+                        }
+                    }
+                }
+                s = (uint8_t *)pBigS; // process any remain pixels
+#endif // ALLOWS_UNALIGNED
                 while (s < pEnd) {
                     c = *s++;
                     if (c != ucTransparent) {
@@ -1197,10 +1254,10 @@ static void DrawNewPixels(GIFIMAGE *pPage, GIFDRAW *pDraw)
 //
 // Output the bytes for a single code (checks for buffer len)
 //
-static int LZWCopyBytes(unsigned char *buf, int iOffset, uint32_t *pSymbols, uint16_t *pLengths)
+static int LZWCopyBytes(uint8_t *buf, int iOffset, uint32_t *pSymbols, uint16_t *pLengths)
 {
 int iLen;
-uint8_t c, *s, *d, *pEnd;
+uint8_t *s, *d, *pEnd;
 uint32_t u32Offset;
 
     iLen = *pLengths;
@@ -1215,7 +1272,7 @@ uint32_t u32Offset;
     {
 #ifdef ALLOWS_UNALIGNED
 // This is a significant perf improvement compared to copying 1 byte at a time
-// even though it will often copy too many bytes
+// even though it will often copy too many bytes. It's also much better than memcpy() for short (e.g. < 256 byte) runs
         BIGUINT tmp = *(BIGUINT *) s;
         s += sizeof(BIGUINT);
         *(BIGUINT *)d = tmp;
@@ -1227,13 +1284,10 @@ uint32_t u32Offset;
     }
     if (u32Offset & 0x800000) // was a newly used code
     {
-        d = pEnd; // in case we overshot
-        c = (uint8_t)(u32Offset >> 24);
+        *pEnd = (uint8_t)(u32Offset >> 24); // store new pixel on the end
         iLen++;
         // since the code with extension byte has now been written to the output, fix the code
         *pSymbols = iOffset;
-//        pSymbols[SYM_EXTRAS] = 0xffffffff;
-        *d = c;
         *pLengths = (uint16_t)iLen;
     }
     return iLen;
@@ -1241,7 +1295,7 @@ uint32_t u32Offset;
 //
 // Macro to extract a variable length code
 //
-#define GET_CODE_TURBO if (bitnum > (REGISTER_WIDTH - MAX_CODE_SIZE/*codesize*/)) { p += (bitnum >> 3); \
+#define GET_CODE if (bitnum > (REGISTER_WIDTH - codesize)) { p += (bitnum >> 3); \
             bitnum &= 7; ulBits = INTELLONG(p); } \
         code = ((ulBits >> bitnum) & sMask);  \
         bitnum += codesize;
@@ -1298,8 +1352,8 @@ uint16_t *pLengths;
     GIFGetMoreData(pImage); // Read some data to start
     codestart = pImage->ucCodeStart;
     iColors = 1 << codestart;
-    sMask = 0xffffffff << (codestart+1);
-    sMask = 0xffffffff - sMask;
+    sMask = 1 << (codestart+1);
+    sMask--;
     cc = (sMask >> 1) + 1; /* Clear code */
     eoi = cc + 1;
     iUncompressedLen = (pImage->iWidth * pImage->iHeight);
@@ -1313,21 +1367,20 @@ uint16_t *pLengths;
    for (i = 0; i<iColors; i++) {
        pSymbols[i] = iUncompressedLen + i; // root symbols
        pLengths[i] = 1;
-       buf[iUncompressedLen + i] = (unsigned char) i;
+       buf[iUncompressedLen + i] = (uint8_t) i;
    }
 init_codetable:
    codesize = codestart + 1;
-   sMask = 0xffffffff << (codestart+1);
-   sMask = 0xffffffff - sMask;
    nextcode = cc + 2;
    nextlim = (1 << codesize);
-    GET_CODE_TURBO
+   sMask = nextlim - 1;
+    GET_CODE
     if (code == cc) { // we just reset the dictionary; get another code
-        GET_CODE_TURBO
+        GET_CODE
     }
-    buf[iOffset++] = (unsigned char) code; // first code after a dictionary reset is just stored
+    buf[iOffset++] = (uint8_t) code; // first code after a dictionary reset is just stored
     oldcode = code;
-    GET_CODE_TURBO
+    GET_CODE
     while (code != eoi && iOffset < iUncompressedLen) { /* Loop through all the data */
         if (code == cc) { /* Clear code? */
            goto init_codetable;
@@ -1355,7 +1408,7 @@ init_codetable:
             if (nextcode >= nextlim && codesize < MAX_CODE_SIZE) {
                 codesize++;
                 nextlim <<= 1;
-                sMask = (sMask << 1) | 1;
+                sMask = nextlim - 1;
             }
             if (p >= pHighWater) {
                 pImage->iLZWOff = (int)(p - pImage->ucLZW); // restore object member var
@@ -1363,7 +1416,7 @@ init_codetable:
                 p = &pImage->ucLZW[pImage->iLZWOff];
             }
             oldcode = code;
-            GET_CODE_TURBO
+            GET_CODE
         } /* while not end of LZW code stream */
     } // while not end of frame
     if (pImage->ucDrawType == GIF_DRAW_COOKED && pImage->pFrameBuffer) { // convert each line through the palette
@@ -1433,32 +1486,65 @@ init_codetable:
 
 //
 // GIFMakePels
+// returns: 0=continue, 1=end of image
 //
-static void GIFMakePels(GIFIMAGE *pPage, unsigned int code)
+static int GIFMakePels(GIFIMAGE *pPage, uint16_t *giftabs, uint8_t *gifpels, unsigned int code)
 {
-    int iPixCount;
-    unsigned short *giftabs;
-    unsigned char *buf, *s, *pEnd, *gifpels;
-    /* Copy this string of sequential pixels to output buffer */
-    //   iPixCount = 0;
+    int iPixCount, iXCount;
+    uint8_t *buf, *s, *pEnd;
+    int iShift = REGISTER_WIDTH;
+    BIGUINT uBigOut = 0;
+
+    // Try to capture the pixels faster if it's a short run (< sizeof(BIGUINT))
+    gifpels += PIXEL_LAST;
+    while (code != LINK_END && iShift > 0)
+    {
+        iShift -= 8;
+        uBigOut |= ((BIGUINT)gifpels[code] << iShift);
+        code = giftabs[code];
+    }
+    iXCount = pPage->iXCount; // local copy to reduce extra reads/writes
+    iPixCount = (REGISTER_WIDTH - iShift)/8; // number of pixels in this run
+    if (code == LINK_END && iXCount > iPixCount) { // We can do it faster
+        uBigOut >>= iShift; // shift down any remaining empty slots
+        buf = pPage->pLineBufAligned + (pPage->iWidth - iXCount);
+        pPage->iXCount = (iXCount - iPixCount);
+#ifdef ALLOWS_UNALIGNED
+        *(BIGUINT *)buf = uBigOut; // write the pixels
+#else
+        while (iPixCount) { // have to write it one byte at a time
+            *buf++ = (uint8_t)uBigOut;
+            iPixCount--;
+            uBigOut >>= 8;
+        }
+#endif
+        return 0;
+    }
+    // We can't use the fast method, so recapture the pixels and continue "unstringing" the sequence
     pEnd = pPage->ucFileBuf;
+//    iXCount = pPage->iXCount;
     s = pEnd + FILE_BUF_SIZE; /* Pixels will come out in reversed order */
-    buf = pPage->pLineBufAligned + (pPage->iWidth - pPage->iXCount);
-    giftabs = pPage->usGIFTable;
-    gifpels = &pPage->ucGIFPixels[PIXEL_LAST];
-    while (code < LINK_UNUSED)
+    buf = pPage->pLineBufAligned + (pPage->iWidth - iXCount);
+//    iXCount -= iPixCount;
+    while (iPixCount) {
+        *(--s) = (uint8_t)(uBigOut >> (REGISTER_WIDTH-8));
+        iPixCount--;
+        uBigOut <<= 8;
+    }
+    // continue where we left off
+    while (code != LINK_END)
     {
         if (s == pEnd) /* Houston, we have a problem */
         {
-            return; /* Exit with error */
+            return 1; /* Exit with error (tell caller it's the end of the image) */
         }
         *(--s) = gifpels[code];
         code = giftabs[code];
     }
     iPixCount = (int)(intptr_t)(pEnd + FILE_BUF_SIZE - s);
-    while (iPixCount && pPage->iYCount > 0)
+    while (iPixCount)
     {
-        if (pPage->iXCount > iPixCount)  /* Pixels fit completely on the line */
+        if (iXCount > iPixCount)  /* Pixels fit completely on the line */
         {
             pEnd = buf + iPixCount;
             while (buf < pEnd) {
@@ -1474,22 +1560,19 @@ static void GIFMakePels(GIFIMAGE *pPage, unsigned int code)
                 *buf++ = *s++;
 #endif
             }
-            pPage->iXCount -= iPixCount;
-            //         iPixCount = 0;
-            if (pPage->iLZWOff >= LZW_HIGHWATER)
-                GIFGetMoreData(pPage); // We need to read more LZW data
-            return;
+            pPage->iXCount = iXCount - iPixCount;
+            return 0;
         }
         else  /* Pixels cross into next line */
         {
             GIFDRAW gd;
-            pEnd = buf + pPage->iXCount;
+            pEnd = buf + iXCount;
             while (buf < pEnd)
             {
                 *buf++ = *s++;
             }
-            iPixCount -= pPage->iXCount;
-            pPage->iXCount = pPage->iWidth; /* Reset pixel count */
+            iPixCount -= iXCount;
+            iXCount = pPage->iWidth; /* Reset pixel count */
             // Prepare GIDRAW structure for callback
             gd.iX = pPage->iX;
             gd.iY = pPage->iY;
@@ -1556,36 +1639,36 @@ static void GIFMakePels(GIFIMAGE *pPage, unsigned int code)
                 (*pPage->pfnDraw)(&gd); // callback to handle this line
             }
             pPage->iYCount--;
+            if (pPage->iYCount == 0) return 1; // end of the image
             buf = pPage->pLineBufAligned;
             if (pPage->iLZWOff >= LZW_HIGHWATER)
                 GIFGetMoreData(pPage); // We need to read more LZW data
         }
     } /* while */
-    if (pPage->iLZWOff >= LZW_HIGHWATER)
-        GIFGetMoreData(pPage); // We need to read more LZW data
-    return;
+    pPage->iXCount = iXCount;
+    return 0;
 } /* GIFMakePels() */
 //
 // Macro to extract a variable length code
 //
-#define GET_CODE if (bitnum > (REGISTER_WIDTH - codesize)) { pImage->iLZWOff += (bitnum >> 3); \
-            bitnum &= 7; ulBits = INTELLONG(&p[pImage->iLZWOff]); } \
-        code = (unsigned short) (ulBits >> bitnum); /* Read a REGISTER_WIDTH chunk */ \
-        code &= sMask; bitnum += codesize;
+//#define GET_CODE if (bitnum > (REGISTER_WIDTH - codesize)) { p += (bitnum >> 3); \
+//            bitnum &= 7; ulBits = INTELLONG(p); } \
+//        code = (uint16_t) (ulBits >> bitnum); /* Read a REGISTER_WIDTH chunk */ \
+//        code &= sMask; bitnum += codesize;
 //
 // Decode LZW into an image
 //
 static int DecodeLZW(GIFIMAGE *pImage, int iOptions)
 {
     int i, bitnum;
-    unsigned short oldcode, codesize, nextcode, nextlim;
-    unsigned short *giftabs, cc, eoi;
-    signed short sMask;
-    unsigned char c, *gifpels, *p;
+    uint16_t oldcode, codesize, nextcode, nextlim;
+    uint16_t *giftabs, cc, eoi;
+    int16_t sMask;
+    uint8_t c, *gifpels, *p, *pHighWater;
     //    int iStripSize;
-    //unsigned char **index;
+    //uint8_t **index;
     BIGUINT ulBits;
-    unsigned short code;
+    uint16_t code;
     (void)iOptions; // not used for now
     // if output can be used for string table, do it faster
     //       if (bGIF && (OutPage->cBitsperpixel == 8 && ((OutPage->iWidth & 3) == 0)))
@@ -1624,8 +1707,9 @@ static int DecodeLZW(GIFIMAGE *pImage, int iOptions)
         }
     }
     p = pImage->ucLZW; // un-chunked LZW data
-    sMask = 0xffff << (pImage->ucCodeStart + 1);
-    sMask = 0xffff - sMask;
+    pHighWater = pImage->ucLZW + LZW_HIGHWATER;
+    sMask = 1 << (pImage->ucCodeStart + 1);
+    sMask--;
     cc = (sMask >> 1) + 1; /* Clear code */
     eoi = cc + 1;
     giftabs = pImage->usGIFTable;
@@ -1640,27 +1724,24 @@ static int DecodeLZW(GIFIMAGE *pImage, int iOptions)
     // this part only needs to be initialized once
     for (i = 0; i < cc; i++)
     {
-        gifpels[PIXEL_FIRST + i] = gifpels[PIXEL_LAST + i] = (unsigned short) i;
+        gifpels[PIXEL_FIRST + i] = gifpels[PIXEL_LAST + i] = (uint16_t) i;
         giftabs[i] = LINK_END;
     }
 init_codetable:
     codesize = pImage->ucCodeStart + 1;
-    sMask = 0xffff << (pImage->ucCodeStart + 1);
-    sMask = 0xffff - sMask;
     nextcode = cc + 2;
-    nextlim = (unsigned short) ((1 << codesize));
-    // This part of the table needs to be reset multiple times
-    memset(&giftabs[cc], LINK_UNUSED, sizeof(pImage->usGIFTable) - sizeof(giftabs[0])*cc);
-    ulBits = INTELLONG(&p[pImage->iLZWOff]); // start by reading 4 bytes of LZW data
+    nextlim = (uint16_t) ((1 << codesize));
+    sMask = nextlim - 1;
+    ulBits = INTELLONG(p); // start by reading 4 or 8 bytes of LZW data
     GET_CODE
     if (code == cc) // we just reset the dictionary, so get another code
     {
       GET_CODE
     }
     c = oldcode = code;
-    GIFMakePels(pImage, code); // first code is output as the first pixel
+    GIFMakePels(pImage, giftabs, gifpels, code); // first code is output as the first pixel
     // Main decode loop
-    while (code != eoi && pImage->iYCount > 0) // && y < pImage->iHeight+1) /* Loop through all lines of the image (or strip) */
+    while (code != eoi)// && pImage->iYCount > 0) // && y < pImage->iHeight+1) /* Loop through all lines of the image (or strip) */
     {
         GET_CODE
         if (code == cc) /* Clear code?, and not first code */
@@ -1680,7 +1761,12 @@ init_codetable:
                     nextlim <<= 1;
                     sMask = nextlim - 1;
                 }
-            GIFMakePels(pImage, code);
+            if (GIFMakePels(pImage, giftabs, gifpels, code)) code = eoi; // the image ended
+            if (p >= pHighWater) {
+                pImage->iLZWOff = (int)(p - pImage->ucLZW); // restore offset
+                GIFGetMoreData(pImage);
+                p = &pImage->ucLZW[pImage->iLZWOff];
+            }
             oldcode = code;
         }
     } /* while not end of LZW code stream */

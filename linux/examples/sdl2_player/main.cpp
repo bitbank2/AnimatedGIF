@@ -5,11 +5,11 @@
 #include <AnimatedGIF.h>
 AnimatedGIF gif;
 
-//#define PIXEL_TYPE LITTLE_ENDIAN_PIXELS
-//#define BITS_PER_PIXEL 16
+#define PIXEL_TYPE LITTLE_ENDIAN_PIXELS
+#define BITS_PER_PIXEL 16
 
-#define PIXEL_TYPE GIF_PALETTE_RGB8888
-#define BITS_PER_PIXEL 32
+//#define PIXEL_TYPE GIF_PALETTE_RGB8888
+//#define BITS_PER_PIXEL 32
 
 int main(int argc, char *argv[])
 {
@@ -19,8 +19,8 @@ int main(int argc, char *argv[])
     int rc, w, h;
     uint8_t *pFrameBuf; // GIF 8-bit and 16-bit combined frame buffer
     
-    if (argc != 2) {
-        printf("sdl2 gif player\nUsage: sdl2_gif <filename>\n");
+    if (argc != 2 && argc != 3) {
+        printf("sdl2 gif player\nUsage: sdl2_gif <filename> <turbo>\n");
         return -1;
     }
     gif.begin(PIXEL_TYPE);
@@ -36,6 +36,9 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    if (argc == 3) { // Use Turbo mode
+        gif.allocTurboBuf();
+    }
     pFrameBuf = (uint8_t *)malloc(w * h * ((BITS_PER_PIXEL/8)+1)); // 8-bit frame + 16-bit or 32-bit frame
     gif.setFrameBuf(pFrameBuf);
     gif.setDrawType(GIF_DRAW_COOKED);
