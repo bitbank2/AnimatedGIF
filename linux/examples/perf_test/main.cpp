@@ -56,35 +56,35 @@ int main(int argc, char *argv[])
 
     // Normal mode test
     iTime = MilliTime();
+    u64 = 0;
     for (int i=0; i<iCount; i++) {
 	iFrame = 0;
         while (gif.playFrame(false, &rc, NULL)) {
-		iFrame++;
+            iFrame++;
+            u64 += (gif.getFrameWidth() * gif.getFrameHeight()); // add pixel count
         }
         gif.reset();
     } // for i
     iTime = MilliTime() - iTime;
     printf("%d frames (%d iterations) decoded in %d milliseconds\n", iFrame, iCount, iTime);
-    u64 = w * h * iCount;
-    u64 *= (uint64_t)(iFrame * 1000);
-    u64 /= (uint64_t)iTime;
+    u64 = (u64*1000)/(uint64_t)iTime;
     printf("An average of %lu RGB565 pixels per second in standard mode\n", u64);
     // Now test turbo mode
     gif.allocTurboBuf();
     iTurboTime = MilliTime();
+    u64 = 0;
     for (int i=0; i<iCount; i++) {
         iFrame = 0;
         while (gif.playFrame(false, &rc, NULL)) {
-                iFrame++;
+            iFrame++;
+            u64 += (gif.getFrameWidth() * gif.getFrameHeight());
         }
         gif.reset();
     } // for i
     iTurboTime = MilliTime() - iTurboTime;
     printf("%d frames (%d iterations) decoded in %d milliseconds in turbo mode\n", iFrame, iCount, iTurboTime);
     printf("Turbo mode decodes %.2f times faster than normal mode for this GIF file\n", (float)iTime / (float)iTurboTime);
-    u64 = w * h * iCount;
-    u64 *= (uint64_t)(iFrame * 1000);
-    u64 /= (uint64_t)iTurboTime;
+    u64 = (u64 * 1000)/(uint64_t)iTurboTime;
     printf("An average of %lu RGB565 pixels per second in turbo mode\n", u64);
     
     return EXIT_SUCCESS;
