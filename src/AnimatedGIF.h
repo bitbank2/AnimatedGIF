@@ -23,8 +23,8 @@
 #define PROGMEM
 #endif
 
-// Cortex-M4/M7 allow unaligned access to SRAM
-#if defined(HAL_ESP32_HAL_H_) || defined(TEENSYDUINO) || defined(ARM_MATH_CM4) || defined(ARM_MATH_CM7)
+// Cortex-M4/M7/M33 allow unaligned access to SRAM
+#if defined(HAL_ESP32_HAL_H_) || defined(TEENSYDUINO) || defined(ARM_MATH_CM4) || defined(ARM_MATH_CM7) || (__ARM_ARCH >= 8)
 #define ALLOWS_UNALIGNED
 #endif
 
