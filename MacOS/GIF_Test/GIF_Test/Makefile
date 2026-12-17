@@ -1,5 +1,5 @@
-CFLAGS=-Wall -O2 
-LIBS = 
+CFLAGS=-Wall -g -O2 -D__LINUX__
+LIBS = -g
 
 all: giftest
 
