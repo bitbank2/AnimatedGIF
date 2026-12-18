@@ -620,7 +620,7 @@ int GIF_getInfo(GIFIMAGE *pPage, GIFINFO *pInfo)
     // FF = Application Extension
     // 01 = Plain Text Extension
                 case 0x21: /* Extension block */
-                    if (cBuf[iOff+1] == 0xf9 && cBuf[iOff+2] == 4) // Graphic Control Extension
+                    if ((iOff + 6) < iDataAvailable && cBuf[iOff+1] == 0xf9 && cBuf[iOff+2] == 4) // Graphic Control Extension
                     {
                        //cBuf[iOff+3]; // page disposition flags
                         iDelay = cBuf[iOff+4]; // delay low byte
@@ -634,20 +634,43 @@ int GIF_getInfo(GIFIMAGE *pPage, GIFINFO *pInfo)
                        // (cBuf[iOff+6]; // transparent color index
                     }
                     iOff += 2; /* skip to length */
+                    if (iOff >= iDataAvailable)
+                    {
+                        iNumFrames--;
+                        goto gifpagesz;
+                    }
                     iOff += (int)cBuf[iOff]; /* Skip the data block */
                     iOff++;
+                    if (iOff >= iDataAvailable)
+                    {
+                        iNumFrames--;
+                        goto gifpagesz;
+                    }
                    // block terminator or optional sub blocks
                     c = cBuf[iOff++]; /* Skip any sub-blocks */
                     while (c)
-                       {
-                       iOff += (int)c;
-                       c = cBuf[iOff++];
-                       if ((iDataAvailable - iOff) < (c+258)) // need to read more data first
+                    {
+                        iOff += (int)c;
+                        if (iOff >= iDataAvailable)
                         {
-                            memmove(cBuf, &cBuf[iOff], (iDataAvailable-iOff)); // move existing data down
+                            iNumFrames--;
+                            goto gifpagesz;
+                        }
+                        c = cBuf[iOff++];
+                        if ((iDataAvailable - iOff) < (c+258)) // need to read more data first
+                        {
+                            if (iOff > iDataAvailable)
+                            {
+                                iNumFrames--;
+                                goto gifpagesz;
+                            }
+                            if (iDataAvailable > iOff)
+                                memmove(cBuf, &cBuf[iOff], (iDataAvailable-iOff)); // move existing data down
                             iDataAvailable -= iOff;
                             iOff = 0;
                             iReadAmount = (*pPage->pfnRead)(&pPage->GIFFile, &cBuf[iDataAvailable], FILE_BUF_SIZE-iDataAvailable);
+                            if (iReadAmount <= 0)
+                                break;
                             iDataAvailable += iReadAmount;
                             iDataRemaining -= iReadAmount;
                            // lFileOff += iReadAmount;
